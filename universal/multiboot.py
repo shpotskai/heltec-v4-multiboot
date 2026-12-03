@@ -16,7 +16,8 @@ own filesystem, so the firmwares never see each other's settings.
   python multiboot.py wipe N               erase settings/filesystem of slot N
   python multiboot.py names "A" "B" ...    rename menu entries
   python multiboot.py backup [FILE] / restore FILE
-  python multiboot.py hash FILE            firmware hash (for RNode: rnodeconf --firmware-hash)
+  python multiboot.py hash FILE            firmware hash
+  python multiboot.py rnode-display SEC [--slot N]   RNode screen-off timeout (0 = never)
 
 slots.txt, one line per slot:   Name | file.bin | options
   options (optional, comma separated):
@@ -29,6 +30,7 @@ slots.txt, one line per slot:   Name | file.bin | options
                   automatically and pre-provisioned: no rnodeconf needed)
     rnode=off     do not pre-provision this RNode slot
     bt=off        RNode: start with Bluetooth off (default on)
+    display=30    RNode: screen off after N seconds (0 = never, max 255, default 30)
 
 Option: -p PORT (COM5, /dev/ttyACM0 ...). Needs Python 3.8+ and esptool.
 """
@@ -152,7 +154,8 @@ class Slot:
                 ("rnode" in opts or rnode_eeprom.is_rnode(self.app)):
             pm = opts.get("rnode", "c3:c8").split(":")
             self.rnode = (int(pm[0], 16), int(pm[1], 16) if len(pm) > 1 else 0xC8,
-                          opts.get("bt", "on").lower() != "off")
+                          opts.get("bt", "on").lower() != "off",
+                          max(0, min(255, int(opts.get("display", "30")))))
         self.label = opts.get("label", "spiffs")[:15]
         self.fstype = opts.get("fstype", "spiffs")
         if self.fstype not in FS_SUB:
@@ -343,10 +346,13 @@ def esptool(port, *args, after=None):
 
 
 def rnode_nvs(app, size, cfg):
-    product, model, bt = cfg
+    product, model, bt = cfg[:3]
+    disp = cfg[3] if len(cfg) > 3 else 30
     print(f"  RNode: writing ready EEPROM (product {product:02x}, model {model:02x}, "
-          f"Bluetooth {'on' if bt else 'off'}, firmware hash {app[-32:].hex()[:12]}...)")
-    return rnode_eeprom.nvs_image(app, size, product=product, model=model, bluetooth=bt)
+          f"Bluetooth {'on' if bt else 'off'}, screen off after "
+          f"{str(disp) + ' s' if disp else 'never'}, firmware hash {app[-32:].hex()[:12]}...)")
+    return rnode_eeprom.nvs_image(app, size, product=product, model=model, bluetooth=bt,
+                                  display_timeout=disp)
 
 
 def tmp(data):
@@ -478,7 +484,10 @@ def wizard(port):
     for n, f in enumerate(chosen, 1):
         default = os.path.splitext(os.path.basename(f))[0][:19]
         name = input(f"Menu name for slot {n} [{default}]: ").strip() or default
-        lines.append(f"{name} | {os.path.relpath(f, HERE)}")
+        line = f"{name} | {os.path.relpath(f, HERE)}"
+        if rnode_eeprom.is_rnode(open(f, "rb").read()):
+            line += f" | display={rnode_eeprom.ask_display_timeout(30)}"
+        lines.append(line)
     cfg = os.path.join(HERE, "slots.txt")
     with open(cfg, "w", encoding="utf-8") as fh:
         fh.write("# Name | file | options (app=, fs=, fsimg=, label=, fstype=)\n")
@@ -563,7 +572,7 @@ def cmd_update(a, wipe=False, name=None):
         args += [hex(s.nvs_off), files[-1]]
     if is_rn:
         # new firmware = new hash: rewrite the slot's RNode EEPROM (RNode keeps little else in NVS)
-        files.append(tmp(rnode_nvs(app, s.nvs_size, (0xC3, 0xC8, True))))
+        files.append(tmp(rnode_nvs(app, s.nvs_size, (0xC3, 0xC8, True, getattr(a, "display", 30)))))
         args += [hex(s.nvs_off), files[-1]]
     if name:
         s.name = name[:19]
@@ -614,6 +623,17 @@ def cmd_names(a):
         os.remove(p)
 
 
+def cmd_rnode_display(a):
+    a.seconds = max(0, min(255, a.seconds))
+    if a.slot:
+        menu_command(a.port, str(a.slot))
+        time.sleep(6)
+    port = find_port(a.port)
+    rnode_eeprom.set_display_timeout(port, a.seconds)
+    print(f"\nRNode screen turns off after {a.seconds} s." if a.seconds else "\nRNode screen stays on.")
+    print("A short PRG press wakes the screen.")
+
+
 def cmd_hash(a):
     d = load_app(a.file)
     print(d[-32:].hex() if d[23] else "image has no appended hash")
@@ -638,6 +658,7 @@ def main():
     s = sp.add_parser("backup"); s.add_argument("file", nargs="?"); s.set_defaults(f=cmd_backup)
     s = sp.add_parser("restore"); s.add_argument("file"); s.add_argument("-y", "--yes", action="store_true"); s.set_defaults(f=cmd_restore)
     s = sp.add_parser("hash"); s.add_argument("file"); s.set_defaults(f=cmd_hash)
+    s = sp.add_parser("rnode-display"); s.add_argument("seconds", type=int); s.add_argument("--slot", type=int); s.set_defaults(f=cmd_rnode_display)
     a = ap.parse_args()
     if not a.cmd:
         wizard(a.port)

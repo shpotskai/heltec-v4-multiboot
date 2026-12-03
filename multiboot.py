@@ -12,6 +12,7 @@ Commands:
   python multiboot.py update N FILE.bin   replace firmware in slot N (settings kept)
   python multiboot.py names "A" "B" "C" "D"  change names shown in the menu
   python multiboot.py rnode               show rnodeconf commands to provision RNode
+  python multiboot.py rnode-display SEC   RNode screen off after SEC seconds (0 = never, max 255)
   python multiboot.py restore FILE.bin    write a backup back to the board
 
 Options:  -p PORT  (e.g. -p COM5 or -p /dev/ttyACM0; auto-detected if omitted)
@@ -26,6 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 import rnode_eeprom
 from bt_mac_patch import patch_bt_mac
@@ -197,8 +199,10 @@ def cmd_install(a):
             temps.append(path)
         args += [hex(off), path]
     # RNode EEPROM pre-provisioned in the shared NVS: no rnodeconf needed
-    print("RNode: writing ready EEPROM (Heltec V4, model c8, Bluetooth on)")
-    nvs = tmpfile(rnode_eeprom.nvs_image(rn, NVS[1]))
+    disp = 30 if a.yes else rnode_eeprom.ask_display_timeout(30)
+    print("RNode: writing ready EEPROM (Heltec V4, model c8, Bluetooth on, screen off after "
+          + (f"{disp} s)" if disp else "never)"))
+    nvs = tmpfile(rnode_eeprom.nvs_image(rn, NVS[1], display_timeout=disp))
     temps.append(nvs)
     args[1:1] = [hex(NVS[0]), nvs]
     run_esptool(a.port, "erase-flash")
@@ -251,7 +255,7 @@ def cmd_update(a):
         # their own filesystems and are kept).
         print("RNode: rewriting EEPROM with the new firmware hash "
               "(Bluetooth pairings of all firmwares are reset)")
-        extra = [hex(NVS[0]), tmpfile(rnode_eeprom.nvs_image(data, NVS[1]))]
+        extra = [hex(NVS[0]), tmpfile(rnode_eeprom.nvs_image(data, NVS[1], display_timeout=30))]
     try:
         run_esptool(a.port, "write-flash", hex(off), path, *extra)
     finally:
@@ -268,6 +272,27 @@ def cmd_names(a):
         run_esptool(a.port, "write-flash", hex(MBNAMES), p)
     finally:
         os.remove(p)
+
+
+def cmd_rnode_display(a):
+    sec = max(0, min(255, a.seconds))
+    print("Starting RNode (slot 3)...")
+    p = tmpfile(otadata_for(3))
+    try:
+        run_esptool(a.port, "write-flash", hex(OTADATA[0]), p)
+    finally:
+        os.remove(p)
+    time.sleep(6)
+    port = a.port
+    if not port:
+        from serial.tools import list_ports
+        ports = [x.device for x in list_ports.comports() if x.vid == 0x303A]
+        if not ports:
+            die("board not found, give the port with -p")
+        port = ports[0]
+    rnode_eeprom.set_display_timeout(port, sec)
+    print(f"\nRNode screen turns off after {sec} s." if sec else "\nRNode screen stays on.")
+    print("A short PRG press wakes the screen.")
 
 
 def cmd_rnode(a):
@@ -300,6 +325,7 @@ def main():
     s = sp.add_parser("menu"); s.set_defaults(f=cmd_menu)
     s = sp.add_parser("update"); s.add_argument("slot", type=int); s.add_argument("file"); s.set_defaults(f=cmd_update)
     s = sp.add_parser("names"); s.add_argument("names", nargs="+"); s.set_defaults(f=cmd_names)
+    s = sp.add_parser("rnode-display"); s.add_argument("seconds", type=int); s.set_defaults(f=cmd_rnode_display)
     s = sp.add_parser("rnode"); s.add_argument("file", nargs="?"); s.add_argument("--hash-only", action="store_true"); s.set_defaults(f=cmd_rnode)
 
     a = ap.parse_args()

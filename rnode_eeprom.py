@@ -9,7 +9,8 @@ blob "eeprom", 1024 bytes). Writing a ready EEPROM at install time replaces
 Layout (RNode_Firmware ROM.h / Device.h, ESP32: EEPROM_SIZE 1024, EEPROM_RESERVED 200):
   info area at 824 (=1024-200): product, model, hwrev, serial[4], made[4],
       md5 checksum[16] @0x0B, signature[128] @0x1B (left blank),
-      info lock 0x73 @0x9B, Bluetooth enable 0x73 @0xB0
+      info lock 0x73 @0x9B, Bluetooth enable 0x73 @0xB0,
+      display blanking timeout (s) @0xB4 + "config set" 0x73 @0xB7
   firmware hash target at 728 (=1024-200-64-32)
 """
 import hashlib
@@ -38,7 +39,10 @@ def firmware_hash(app):
     return bytes(app[-32:])
 
 
-def eeprom_bytes(app, product=0xC3, model=0xC8, hwrev=0x01, bluetooth=True):
+CMD_DISP_BLNK = 0x64
+
+
+def eeprom_bytes(app, product=0xC3, model=0xC8, hwrev=0x01, bluetooth=True, display_timeout=None):
     ee = bytearray(b"\xff" * EEPROM_SIZE)
     serial = int.from_bytes(hashlib.sha256(app[-32:] + os.urandom(8)).digest()[:4], "big")
     info = bytes([product, model, hwrev]) + struct.pack(">I", serial) + struct.pack(">I", int(time.time()))
@@ -48,6 +52,9 @@ def eeprom_bytes(app, product=0xC3, model=0xC8, hwrev=0x01, bluetooth=True):
     ee[o + 0x9B] = LOCK_BYTE
     if bluetooth:
         ee[o + 0xB0] = LOCK_BYTE
+    if display_timeout is not None:          # 0 = never, 1..255 s
+        ee[o + 0xB4] = max(0, min(255, int(display_timeout)))
+        ee[o + 0xB7] = LOCK_BYTE
     ee[FWHASH_OFFSET:FWHASH_OFFSET + 32] = firmware_hash(app)
     return bytes(ee)
 
@@ -81,3 +88,34 @@ def nvs_image(app, size, **kw):
     if len(data) != size:
         raise RuntimeError("NVS image has wrong size")
     return data
+
+
+def set_display_timeout(port, seconds):
+    """Change the screen-off timeout on a running RNode (same command as rnodeconf -t)."""
+    import serial
+    v = max(0, min(255, int(seconds)))
+    ser = serial.Serial(port=port, baudrate=115200, timeout=0, rtscts=False, dsrdtr=False)
+    time.sleep(2.5)
+    ser.reset_input_buffer()
+    frame = bytes([0xC0, CMD_DISP_BLNK]) + (bytes([0xDB, 0xDC]) if v == 0xC0 else
+                                           bytes([0xDB, 0xDD]) if v == 0xDB else bytes([v])) + bytes([0xC0])
+    ser.write(frame)
+    ser.flush()
+    time.sleep(3)          # let the board store it before the port closes
+    try:
+        ser.close()
+    except Exception:
+        pass
+
+
+def ask_display_timeout(default=30):
+    try:
+        ans = input(f"RNode: turn the screen off after how many seconds? (0 = never, max 255) [{default}]: ").strip()
+    except EOFError:
+        ans = ""
+    if not ans:
+        return default
+    try:
+        return max(0, min(255, int(ans)))
+    except ValueError:
+        return default

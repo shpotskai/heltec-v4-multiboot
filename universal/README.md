@@ -39,6 +39,7 @@ python multiboot.py install slots.txt
 | `names "A" "B" ...` | rename the menu entries |
 | `backup` / `restore file.bin` | full 16 MB dump / restore |
 | `hash file.bin` | firmware hash |
+| `rnode-display SEC [--slot N]` | RNode screen-off timeout in seconds (0 = never, max 255) |
 
 Options in `slots.txt`: `app=3M` (app slot size), `fs=1M` (filesystem size), `fsimg=image.bin` (flash a filesystem image; the fs size becomes the image size), `label=spiffs` and `fstype=spiffs|littlefs|fat` (for firmwares that look for another partition, e.g. `label=ffat,fstype=fat`).
 Free space is shared between the app slots, so a slot can later take a bigger or a different firmware.
@@ -96,6 +97,7 @@ License: MIT. Firmware you install keeps its own license.
 - `wipe N` — стереть настройки слота N.
 - `names "А" "Б" ...` — переименовать пункты меню.
 - `backup` / `restore файл.bin` — полная копия памяти и восстановление из неё.
+- `rnode-display СЕК --slot N` — через сколько секунд гаснет экран RNode (0 — никогда, максимум 255). Мастер установки тоже спрашивает это значение, по умолчанию 30.
 
 Опции в `slots.txt`:
 - `app=3M` — размер слота под прошивку;

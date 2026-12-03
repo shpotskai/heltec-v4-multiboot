@@ -60,6 +60,11 @@ python multiboot.py switch 4   # MeshCore repeater
 python multiboot.py menu       # open the on-device menu
 ```
 
+### RNode screen auto-off
+
+To save battery, the RNode screen turns itself off. The installer asks after how many seconds (1–255, 0 = never; default 30). A short PRG press only wakes the screen.
+Change the timeout later with `python multiboot.py rnode-display 60` (0 = never).
+
 ## Updating one firmware (settings are kept)
 
 Use the **app-only** `.bin` file, not a merged or factory image:
