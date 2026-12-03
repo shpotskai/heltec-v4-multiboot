@@ -1,0 +1,208 @@
+diff --git a/examples/companion_radio/AbstractUITask.h b/examples/companion_radio/AbstractUITask.h
+index d927c1a..ffd6971 100644
+--- a/examples/companion_radio/AbstractUITask.h
++++ b/examples/companion_radio/AbstractUITask.h
+@@ -37,6 +37,9 @@ public:
+   bool isBluetoothEnabled() const { return _interfaceManager->isBluetoothEnabled(); }
+   void enableBluetooth() { _interfaceManager->enableBluetooth(); }
+   void disableBluetooth() { _interfaceManager->disableBluetooth(); }
++  bool hasBluetooth() const { return _interfaceManager->hasBluetooth(); }
++  bool isBluetoothConnected() const { return _interfaceManager->isBluetoothConnected(); }
++  void resetBluetoothPairing() { _interfaceManager->resetBluetoothPairing(); }
+ 
+   virtual void notify(UIEventType t = UIEventType::none) = 0;
+   virtual void loop() = 0;
+diff --git a/examples/companion_radio/ui-new/UITask.cpp b/examples/companion_radio/ui-new/UITask.cpp
+index bc25de7..4216833 100644
+--- a/examples/companion_radio/ui-new/UITask.cpp
++++ b/examples/companion_radio/ui-new/UITask.cpp
+@@ -92,6 +92,9 @@ class HomeScreen : public UIScreen {
+     RECENT,
+     RADIO,
+     BLUETOOTH,
++#ifdef BLE_PIN_CODE
++    PAIRING,
++#endif
+     ADVERT,
+ #if ENV_INCLUDE_GPS == 1
+     GPS,
+@@ -309,7 +312,9 @@ public:
+         display.setTextSize(1);
+         display.drawTextCentered(display.width() / 2, 32, tmp);
+       #endif
+-      if (_task->hasConnection()) {
++      // With Bluetooth present, show the Bluetooth state: USB always reports
++      // "connected", which used to hide the pairing PIN forever.
++      if (_task->hasBluetooth() ? _task->isBluetoothConnected() : _task->hasConnection()) {
+         display.setColor(UIColor::warning_txt);
+         display.setTextSize(1);
+         #ifdef UI_SHOW_CLOCK
+@@ -380,6 +385,20 @@ public:
+       display.setColor(UIColor::secondary_txt);
+       display.setTextSize(1);
+       display.drawTextCentered(display.width() / 2, 64 - 11, "toggle: " PRESS_LABEL);
++#ifdef BLE_PIN_CODE
++    } else if (_page == HomePage::PAIRING) {
++      display.setColor(UIColor::secondary_txt);
++      display.setTextSize(1);
++      display.drawTextCentered(display.width() / 2, 14,
++          _task->isBluetoothConnected() ? "BT: phone connected" : "BT: ready to pair");
++      display.setColor(UIColor::warning_txt);
++      display.setTextSize(2);
++      sprintf(tmp, "Pin:%d", the_mesh.getBLEPin());
++      display.drawTextCentered(display.width() / 2, 28, tmp);
++      display.setColor(UIColor::secondary_txt);
++      display.setTextSize(1);
++      display.drawTextCentered(display.width() / 2, 64 - 11, "new pair: " PRESS_LABEL);
++#endif
+     } else if (_page == HomePage::ADVERT) {
+       display.setColor(UIColor::corp_blue);
+       display.drawXbm((display.width() - 32) / 2, 18, advert_icon, 32, 32);
+@@ -583,6 +602,17 @@ public:
+       }
+       return true;
+     }
++#ifdef BLE_PIN_CODE
++    if (c == KEY_ENTER && _page == HomePage::PAIRING) {
++      _task->notify(UIEventType::ack);
++      if (!_task->isBluetoothEnabled()) {
++        _task->enableBluetooth();
++      }
++      _task->resetBluetoothPairing();
++      _task->showAlert("Pairing reset", 1500);
++      return true;
++    }
++#endif
+     if (c == KEY_ENTER && _page == HomePage::ADVERT) {
+       _task->notify(UIEventType::ack);
+       if (the_mesh.advert()) {
+diff --git a/src/helpers/BaseSerialInterface.h b/src/helpers/BaseSerialInterface.h
+index 23933fc..a925755 100644
+--- a/src/helpers/BaseSerialInterface.h
++++ b/src/helpers/BaseSerialInterface.h
+@@ -15,6 +15,7 @@ public:
+ 
+   virtual bool isConnected() const = 0;
+   virtual void loop() {};
++  virtual void resetPairing() {}   // forget bonded devices (BLE only)
+ 
+   virtual bool isWriteBusy() const = 0;
+   virtual size_t writeFrame(const uint8_t src[], size_t len) = 0;
+diff --git a/src/helpers/MultiSerialInterface.h b/src/helpers/MultiSerialInterface.h
+index f7742b2..be7236b 100644
+--- a/src/helpers/MultiSerialInterface.h
++++ b/src/helpers/MultiSerialInterface.h
+@@ -81,6 +81,32 @@ public:
+     }
+   }
+ 
++  bool isBluetoothConnected() {
++    for(auto iface : _interfaces){
++      if(iface.instance && iface.type == InterfaceType::Bluetooth){
++        return iface.instance->isConnected();
++      }
++    }
++    return false;
++  }
++
++  bool hasBluetooth() {
++    for(auto iface : _interfaces){
++      if(iface.instance && iface.type == InterfaceType::Bluetooth){
++        return true;
++      }
++    }
++    return false;
++  }
++
++  void resetBluetoothPairing() {
++    for(auto iface : _interfaces){
++      if(iface.instance && iface.type == InterfaceType::Bluetooth){
++        iface.instance->resetPairing();
++      }
++    }
++  }
++
+   bool isBluetoothEnabled() {
+     for(auto iface : _interfaces){
+       if(iface.instance && iface.type == InterfaceType::Bluetooth){
+diff --git a/src/helpers/esp32/SerialBLEInterface.cpp b/src/helpers/esp32/SerialBLEInterface.cpp
+index 6371cf3..ef48d52 100644
+--- a/src/helpers/esp32/SerialBLEInterface.cpp
++++ b/src/helpers/esp32/SerialBLEInterface.cpp
+@@ -109,6 +109,28 @@ void SerialBLEInterface::onDisconnect(BLEServer* pServer) {
+   }
+ }
+ 
++// Forget every bonded phone and drop the current BLE link, so a new phone (or the
++// same phone after "forget device") can pair again with the PIN on the screen.
++void SerialBLEInterface::resetPairing() {
++  int n = esp_ble_get_bond_device_num();
++  if (n > 0) {
++    esp_ble_bond_dev_t* list = (esp_ble_bond_dev_t*) malloc(sizeof(esp_ble_bond_dev_t) * n);
++    if (list) {
++      if (esp_ble_get_bond_device_list(&n, list) == ESP_OK) {
++        for (int i = 0; i < n; i++) {
++          esp_ble_remove_bond_device(list[i].bd_addr);
++        }
++      }
++      free(list);
++    }
++  }
++  if (deviceConnected && pServer) {
++    pServer->disconnect(last_conn_id);   // onDisconnect() restarts advertising
++  } else if (_isEnabled) {
++    adv_restart_time = millis() + ADVERT_RESTART_DELAY;
++  }
++}
++
+ // -------- BLECharacteristicCallbacks methods
+ 
+ void SerialBLEInterface::onWrite(BLECharacteristic* pCharacteristic, esp_ble_gatts_cb_param_t* param) {
+diff --git a/src/helpers/esp32/SerialBLEInterface.h b/src/helpers/esp32/SerialBLEInterface.h
+index 9fb6adb..e7073d7 100644
+--- a/src/helpers/esp32/SerialBLEInterface.h
++++ b/src/helpers/esp32/SerialBLEInterface.h
+@@ -48,6 +48,10 @@ protected:
+   void onMtuChanged(BLEServer* pServer, esp_ble_gatts_cb_param_t* param) override;
+   void onDisconnect(BLEServer* pServer) override;
+ 
++public:
++  void resetPairing() override;
++protected:
++
+   // BLECharacteristicCallbacks methods
+   void onWrite(BLECharacteristic* pCharacteristic, esp_ble_gatts_cb_param_t* param) override;
+ 
+diff --git a/variants/heltec_v4/platformio.ini b/variants/heltec_v4/platformio.ini
+index 76e8e71..1b85367 100644
+--- a/variants/heltec_v4/platformio.ini
++++ b/variants/heltec_v4/platformio.ini
+@@ -447,3 +447,28 @@ build_flags =
+   -DARDUINO_USB_MODE=1
+ build_src_filter = ${Heltec_lora32_v4.build_src_filter}
+   +<../examples/kiss_modem/>
++
++; ---- multiboot: companion with Bluetooth AND USB at the same time ----
++[env:heltec_v4_companion_radio_ble_usb]
++extends = heltec_v4_oled
++build_flags =
++  ${heltec_v4_oled.build_flags}
++  -I examples/companion_radio/ui-new
++  -D MAX_CONTACTS=350
++  -D MAX_GROUP_CHANNELS=40
++  -D DISPLAY_CLASS=SSD1306Display
++  -D BLE_PIN_CODE=123456   ; dynamic, random PIN
++  -D AUTO_SHUTDOWN_MILLIVOLTS=3400
++  -D OFFLINE_QUEUE_SIZE=256
++  -D ENABLE_WIFI_INTERFACE
++  -D ENABLE_USB_INTERFACE
++build_src_filter = ${heltec_v4_oled.build_src_filter}
++  +<helpers/ui/SSD1306Display.cpp>
++  +<helpers/ui/MomentaryButton.cpp>
++  +<helpers/esp32/*.cpp>
++  +<helpers/wifi/*.cpp>
++  +<../examples/companion_radio/*.cpp>
++  +<../examples/companion_radio/ui-new/*.cpp>
++lib_deps =
++  ${heltec_v4_oled.lib_deps}
++  densaugeo/base64 @ ~1.4.0
