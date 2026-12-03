@@ -45,6 +45,7 @@ import tempfile
 import time
 
 import rnode_eeprom
+from bt_mac_patch import patch_bt_mac
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYS = os.path.join(HERE, "system")
@@ -417,6 +418,9 @@ def do_install(slots, port, yes):
         print("\nThis ERASES the whole flash. Make a backup first: python multiboot.py backup")
         if input("Type YES to install: ").strip() != "YES":
             die("cancelled")
+    for i, s in enumerate(slots):
+        s.app, msg = patch_bt_mac(s.app, i)   # own Bluetooth address per slot
+        print(f"  slot {i + 1}: {msg}")
     files = [tmp(table_for(slots, 0)), tmp(mbstate_blob(slots))]
     args = ["write-flash",
             "0x0", system_file("bootloader.bin"),
@@ -543,6 +547,8 @@ def cmd_update(a, wipe=False, name=None):
     slots = board_slots(a.port)
     s = slot_of(slots, a.slot)
     app = load_app(a.file)
+    app, msg = patch_bt_mac(app, a.slot - 1)
+    print("  " + msg)
     if len(app) > s.app_size:
         die(f"firmware is {human(len(app))}, slot {a.slot} holds {human(s.app_size)}. "
             "Reinstall with a bigger app= size.")

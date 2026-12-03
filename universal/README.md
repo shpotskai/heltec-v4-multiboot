@@ -56,7 +56,7 @@ Free space is shared between the app slots, so a slot can later take a bigger or
 ## Limitations
 
 - Do not use a firmware's own OTA update (phone app, Wi-Fi `start ota`, web-flasher "update", `rnodeconf --autoinstall`). Update through `multiboot.py update`.
-- All firmwares use the same Bluetooth MAC, so Android remembers the services of the previous firmware. After a switch the app may fail with `GATT_INVALID_HANDLE` or ask for a PIN again. Fix: "forget" the board in the phone's Bluetooth settings and turn Bluetooth off and on. If that doesn't help, clear the cache of the system Bluetooth app and reboot the phone.
+- Each slot gets its own Bluetooth address (factory MAC + slot number; the installer patches one constant in `esp_read_mac`). The phone keeps a separate pairing for each firmware, so a switch no longer breaks pairing. You pair each firmware once. On a board installed with an older version, "forget" the old entry in the phone's Bluetooth settings once.
 - RNode firmware is detected automatically, and its EEPROM (model, firmware hash, Bluetooth on) is written at install, `replace` and `update`. `rnodeconf` isn't needed. The default model is Heltec V4 (`rnode=c3:c8`); for another board, set `rnode=PRODUCT:MODEL` in `slots.txt`. Boards installed with an older version: run `rnode_setup.bat`.
 - Each firmware keeps its own region settings. Set 868 MHz in each one.
 - If power is lost during the ~50 ms partition-table write, the board needs a USB reinstall (`install`). Your firmwares in the other slots stay intact.
@@ -106,7 +106,7 @@ License: MIT. Firmware you install keeps its own license.
 ### Ограничения
 
 - **Не обновляй прошивки их собственным OTA.** Обновлять только через `multiboot.py update`.
-- **Bluetooth.** У всех прошивок один MAC-адрес, и Android запоминает сервисы прошлой прошивки. После переключения приложение может выдать ошибку `GATT_INVALID_HANDLE` или снова спросить PIN. Как исправить: удали плату в настройках Bluetooth телефона («Забыть устройство») и выключи-включи Bluetooth. Если не помогло, очисти кеш системного приложения Bluetooth и перезагрузи телефон.
+- **Bluetooth.** У каждого слота свой Bluetooth-адрес: заводской MAC плюс номер слота. Для этого установщик меняет одну константу в `esp_read_mac`. Телефон хранит отдельное сопряжение для каждой прошивки, и после переключения оно больше не слетает. Каждую прошивку достаточно спарить один раз. Если плата прошита старой версией, один раз удали её старую запись в настройках Bluetooth телефона.
 - **RNode** определяется автоматически: его EEPROM (модель, хеш прошивки, включённый Bluetooth) записывается при установке, `replace` и `update`, `rnodeconf` не нужен. Если плата прошита старой версией, запусти `rnode_setup.bat`.
 - **Регион.** Каждая прошивка хранит его отдельно, в каждой выставь 868 МГц.
 - **Питание при переключении.** Если оно пропадёт во время записи таблицы разделов (около 50 мс), плату придётся переустановить по USB. Прошивки в остальных слотах при этом не пострадают.

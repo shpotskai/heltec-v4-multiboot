@@ -28,6 +28,7 @@ import sys
 import tempfile
 
 import rnode_eeprom
+from bt_mac_patch import patch_bt_mac
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FW = os.path.join(HERE, "firmware")
@@ -180,18 +181,32 @@ def cmd_install(a):
         print("Make a backup first:  python multiboot.py backup")
         if input("Type YES to continue: ").strip() != "YES":
             die("cancelled")
+    # Own Bluetooth address per firmware, so the phone keeps a separate pairing for each
+    slot_by_off = {off: n for n, (lbl, off, size) in SLOTS.items()}
+    temps, args = [], ["write-flash"]
+    rn = None
+    for off, f in FILES:
+        path = os.path.join(FW, f)
+        if off in slot_by_off:
+            n = slot_by_off[off]
+            img, msg = patch_bt_mac(open(path, "rb").read(), n - 1)
+            print(f"{SLOTS[n][0]}: {msg}")
+            if n == 3:
+                rn = img
+            path = tmpfile(img)
+            temps.append(path)
+        args += [hex(off), path]
     # RNode EEPROM pre-provisioned in the shared NVS: no rnodeconf needed
-    rn = open(os.path.join(FW, "rnode.bin"), "rb").read()
     print("RNode: writing ready EEPROM (Heltec V4, model c8, Bluetooth on)")
     nvs = tmpfile(rnode_eeprom.nvs_image(rn, NVS[1]))
+    temps.append(nvs)
+    args[1:1] = [hex(NVS[0]), nvs]
     run_esptool(a.port, "erase-flash")
-    args = ["write-flash", hex(NVS[0]), nvs]
-    for off, f in FILES:
-        args += [hex(off), os.path.join(FW, f)]
     try:
         run_esptool(a.port, *args)
     finally:
-        os.remove(nvs)
+        for t in temps:
+            os.remove(t)
     print("\nDone. The board starts the menu: PRG short = next, PRG long = start.")
     print("RNode is provisioned already (no rnodeconf needed).")
 
@@ -223,10 +238,12 @@ def cmd_update(a):
         die("slot must be 1, 2, 3 or 4")
     lbl, off, size = SLOTS[a.slot]
     data = check_image(a.file, size)
-    path = a.file
     if a.slot == 4:
-        path = tmpfile(patch_repeater(data))
+        data = patch_repeater(data)
         print("repeater image patched for separate identity/settings")
+    data, msg = patch_bt_mac(data, a.slot - 1)
+    print(msg)
+    path = tmpfile(data)
     extra = []
     if a.slot == 3 and rnode_eeprom.is_rnode(data):
         # new firmware = new hash. The NVS is shared, so rewriting it also resets

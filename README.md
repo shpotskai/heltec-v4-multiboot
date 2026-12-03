@@ -95,7 +95,7 @@ Do **not** use the firmwares' own OTA (phone app, Wi-Fi `start ota`, web flasher
 
 ## Known limitations
 
-- All firmwares use the same Bluetooth MAC, so Android remembers the services of the previous firmware. After a switch the app may fail with `GATT_INVALID_HANDLE` or ask for a PIN again. Fix: "forget" the board in the phone's Bluetooth settings and turn Bluetooth off and on. If that doesn't help, clear the cache of the system Bluetooth app and reboot the phone.
+- Each slot gets its own Bluetooth address (factory MAC + slot number; the installer patches one constant in `esp_read_mac`). The phone keeps a separate pairing for each firmware, so a switch no longer breaks pairing. You pair each firmware once. On a board installed with an older version, "forget" the old entry in the phone's Bluetooth settings once.
 - NVS is shared. A Meshtastic full factory reset may erase the RNode EEPROM. If that happens, run `rnode_setup.bat`.
 - A full MeshCore erase/format also wipes the RNode web-console files and the repeater identity, because they share SPIFFS.
 - Each firmware keeps its own region settings. Set EU_868 / 869.525 MHz (or your region) in each one.
