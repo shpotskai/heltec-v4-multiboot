@@ -11,7 +11,7 @@ Four firmwares live on the board at the same time. Switch between them with the 
 | # | Firmware | Version | Notes |
 |---|----------|---------|-------|
 | 1 | [Meshtastic](https://github.com/meshtastic/firmware) | 2.8.2.4c89b69 (`heltec-v4`) | own LittleFS |
-| 2 | [MeshCore](https://github.com/meshcore-dev/MeshCore) Companion BLE | 1.18.0 (`heltec_v4_companion_radio_ble`) | |
+| 2 | [MeshCore](https://github.com/meshcore-dev/MeshCore) Companion, **Bluetooth + USB** | 1.18.0 (custom build, see `extras/meshcore-ble-usb`) | |
 | 3 | [RNode](https://github.com/markqvist/RNode_Firmware) for [Reticulum](https://reticulum.network) | 1.86 (`heltec32v4pa`) | ready after install (EEPROM written automatically) |
 | 4 | MeshCore Repeater | 1.18.0 (`heltec_v4_repeater`) | separate identity from the companion |
 
@@ -20,6 +20,10 @@ Four firmwares live on the board at the same time. Switch between them with the 
 Target: **standard Heltec V4 (V4.2 / V4.3, 2 MB PSRAM)**. Not for V4-R8 / TFT variants.
 
 ---
+
+## Fastest: one file, flash in the browser
+
+Use **[full-image/](full-image/)**: one `.bin` file. In Chrome, open esptool-js, erase the flash, then write the file at `0x0`. No Python needed.
 
 ## Quick start
 
