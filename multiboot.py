@@ -27,11 +27,14 @@ import subprocess
 import sys
 import tempfile
 
+import rnode_eeprom
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FW = os.path.join(HERE, "firmware")
 
 FLASH_SIZE = 0x1000000
 OTADATA = (0xE000, 0x2000)
+NVS = (0x9000, 0x5000)
 SLOTS = {  # slot: (label, offset, size)
     1: ("Meshtastic", 0x070000, 0x300000),
     2: ("MeshCore",   0x370000, 0x280000),
@@ -177,13 +180,20 @@ def cmd_install(a):
         print("Make a backup first:  python multiboot.py backup")
         if input("Type YES to continue: ").strip() != "YES":
             die("cancelled")
+    # RNode EEPROM pre-provisioned in the shared NVS: no rnodeconf needed
+    rn = open(os.path.join(FW, "rnode.bin"), "rb").read()
+    print("RNode: writing ready EEPROM (Heltec V4, model c8, Bluetooth on)")
+    nvs = tmpfile(rnode_eeprom.nvs_image(rn, NVS[1]))
     run_esptool(a.port, "erase-flash")
-    args = ["write-flash"]
+    args = ["write-flash", hex(NVS[0]), nvs]
     for off, f in FILES:
         args += [hex(off), os.path.join(FW, f)]
-    run_esptool(a.port, *args)
+    try:
+        run_esptool(a.port, *args)
+    finally:
+        os.remove(nvs)
     print("\nDone. The board starts the menu: PRG short = next, PRG long = start.")
-    print("For RNode run:  python multiboot.py rnode")
+    print("RNode is provisioned already (no rnodeconf needed).")
 
 
 def cmd_restore(a):
@@ -217,10 +227,20 @@ def cmd_update(a):
     if a.slot == 4:
         path = tmpfile(patch_repeater(data))
         print("repeater image patched for separate identity/settings")
-    run_esptool(a.port, "write-flash", hex(off), path)
+    extra = []
+    if a.slot == 3 and rnode_eeprom.is_rnode(data):
+        # new firmware = new hash. The NVS is shared, so rewriting it also resets
+        # Bluetooth pairings of the other firmwares (their main settings live in
+        # their own filesystems and are kept).
+        print("RNode: rewriting EEPROM with the new firmware hash "
+              "(Bluetooth pairings of all firmwares are reset)")
+        extra = [hex(NVS[0]), tmpfile(rnode_eeprom.nvs_image(data, NVS[1]))]
+    try:
+        run_esptool(a.port, "write-flash", hex(off), path, *extra)
+    finally:
+        if extra:
+            os.remove(extra[1])
     print(f"\n{lbl} slot updated, settings kept.")
-    if a.slot == 3:
-        print("RNode: the firmware hash changed, run:  python multiboot.py rnode --hash-only")
 
 
 def cmd_names(a):
@@ -240,7 +260,8 @@ def cmd_rnode(a):
     if hashlib.sha256(data[:-32]).digest() != h:
         die("image has no appended SHA-256")
     port = a.port or "PORT"
-    print("RNode needs a one-time EEPROM provisioning with rnodeconf (pip install rns).")
+    print("Only needed for boards installed with an older version of this package")
+    print("(new installs write the RNode EEPROM automatically).")
     print("1) Start RNode on the board:   python multiboot.py switch 3")
     print("2) Then run:")
     if not a.hash_only:

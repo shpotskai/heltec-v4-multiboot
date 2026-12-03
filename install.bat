@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-python -m pip install --quiet esptool
+python -m pip install --quiet esptool esp-idf-nvs-partition-gen
 echo.
 echo === 1/2: backup of current firmware ===
 python multiboot.py backup

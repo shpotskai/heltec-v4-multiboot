@@ -12,7 +12,7 @@ Four firmwares live on the board at the same time. Switch between them with the 
 |---|----------|---------|-------|
 | 1 | [Meshtastic](https://github.com/meshtastic/firmware) | 2.8.2.4c89b69 (`heltec-v4`) | own LittleFS |
 | 2 | [MeshCore](https://github.com/meshcore-dev/MeshCore) Companion BLE | 1.18.0 (`heltec_v4_companion_radio_ble`) | |
-| 3 | [RNode](https://github.com/markqvist/RNode_Firmware) for [Reticulum](https://reticulum.network) | 1.86 (`heltec32v4pa`) | needs one-time `rnodeconf` provisioning |
+| 3 | [RNode](https://github.com/markqvist/RNode_Firmware) for [Reticulum](https://reticulum.network) | 1.86 (`heltec32v4pa`) | ready after install (EEPROM written automatically) |
 | 4 | MeshCore Repeater | 1.18.0 (`heltec_v4_repeater`) | separate identity from the companion |
 
 > ⚠️ **Experimental.** The image layout, app images and boot-slot logic are verified offline (`menu-src/verify.py`), but the package has **not yet been confirmed on real hardware**. Make a full backup first (the installer does it for you). Reports and PRs are welcome.
@@ -35,13 +35,8 @@ python multiboot.py install     # erases the chip and installs everything
 Windows: double-click `install.bat`. Linux/macOS: run `./install.sh`. Both make a backup first.
 To pick the serial port yourself, add `-p COM5` or `-p /dev/ttyACM0`. If the board does not connect, hold **PRG**, tap **RST**, then release **PRG**.
 
-RNode needs one-time provisioning:
-
-```bash
-pip install rns
-python multiboot.py switch 3
-python multiboot.py rnode       # prints the exact rnodeconf commands
-```
+RNode is ready right after install: the installer writes its EEPROM (model Heltec V4, firmware hash, Bluetooth on), so no `rnodeconf` is needed.
+Board installed with an older version that shows "Missing config" or "Firmware corrupt"? Run `rnode_setup.bat`, or `python rnode_setup.py`.
 
 ## Switching firmware
 
@@ -68,7 +63,7 @@ Use the **app-only** `.bin` file, not a merged or factory image:
 ```bash
 python multiboot.py update 1 firmware-heltec-v4-<ver>.bin
 python multiboot.py update 2 heltec_v4_companion_radio_ble-<ver>.bin
-python multiboot.py update 3 rnode_firmware_heltec32v4pa.bin     # then: multiboot.py rnode --hash-only
+python multiboot.py update 3 rnode_firmware_heltec32v4pa.bin     # RNode EEPROM is rewritten automatically
 python multiboot.py update 4 heltec_v4_repeater-<ver>.bin        # patched automatically (see below)
 python multiboot.py names "Meshtastic" "MeshCore" "RNode" "Repeater"
 ```
@@ -100,8 +95,8 @@ Do **not** use the firmwares' own OTA (phone app, Wi-Fi `start ota`, web flasher
 
 ## Known limitations
 
-- All firmwares use the same Bluetooth MAC. After switching, the phone may need to "forget" the device and pair again.
-- NVS is shared. A Meshtastic full factory reset may erase RNode provisioning; if so, run `multiboot.py rnode` again.
+- All firmwares use the same Bluetooth MAC, so Android remembers the services of the previous firmware. After a switch the app may fail with `GATT_INVALID_HANDLE` or ask for a PIN again. Fix: "forget" the board in the phone's Bluetooth settings and turn Bluetooth off and on. If that doesn't help, clear the cache of the system Bluetooth app and reboot the phone.
+- NVS is shared. A Meshtastic full factory reset may erase the RNode EEPROM. If that happens, run `rnode_setup.bat`.
 - A full MeshCore erase/format also wipes the RNode web-console files and the repeater identity, because they share SPIFFS.
 - Each firmware keeps its own region settings. Set EU_868 / 869.525 MHz (or your region) in each one.
 

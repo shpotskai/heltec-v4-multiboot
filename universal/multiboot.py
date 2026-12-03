@@ -25,6 +25,10 @@ slots.txt, one line per slot:   Name | file.bin | options
     fsimg=f.bin   filesystem image to flash (fs size becomes the image size)
     label=spiffs  filesystem partition label (default spiffs)
     fstype=spiffs|littlefs|fat               (partition subtype, default spiffs)
+    rnode=c3:c8   RNode EEPROM product:model (RNode images are detected
+                  automatically and pre-provisioned: no rnodeconf needed)
+    rnode=off     do not pre-provision this RNode slot
+    bt=off        RNode: start with Bluetooth off (default on)
 
 Option: -p PORT (COM5, /dev/ttyACM0 ...). Needs Python 3.8+ and esptool.
 """
@@ -39,6 +43,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import rnode_eeprom
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYS = os.path.join(HERE, "system")
@@ -140,6 +146,12 @@ class Slot:
             if not os.path.isabs(p):
                 p = os.path.join(os.path.dirname(path), p)
             self.fsimg = open(p, "rb").read()
+        self.rnode = None
+        if self.app is not None and opts.get("rnode", "").lower() != "off" and \
+                ("rnode" in opts or rnode_eeprom.is_rnode(self.app)):
+            pm = opts.get("rnode", "c3:c8").split(":")
+            self.rnode = (int(pm[0], 16), int(pm[1], 16) if len(pm) > 1 else 0xC8,
+                          opts.get("bt", "on").lower() != "off")
         self.label = opts.get("label", "spiffs")[:15]
         self.fstype = opts.get("fstype", "spiffs")
         if self.fstype not in FS_SUB:
@@ -291,6 +303,8 @@ def print_plan(slots, end):
     for i, s in enumerate(slots):
         alen = len(s.app) if s.app else 0
         fs = f"{human(s.fs_size)} '{s.label}'" + (" +image" if s.fsimg else "")
+        if getattr(s, "rnode", None):
+            fs += "  [RNode ready]"
         print(f"  {i + 1}  {s.name:20s} 0x{s.app_off:06x}  {human(alen):>9} / {human(s.app_size):>9}"
               f"  {human(s.nvs_size):>6}   {fs}")
     print(f"\n  used {human(end)} of 16 MB, free {human(FLASH - end)}")
@@ -325,6 +339,13 @@ def esptool(port, *args, after=None):
     if subprocess.run(cmd).returncode != 0:
         die("esptool failed. Check the cable/port. If it keeps failing: hold PRG, tap RST, "
             "release PRG (download mode) and retry.")
+
+
+def rnode_nvs(app, size, cfg):
+    product, model, bt = cfg
+    print(f"  RNode: writing ready EEPROM (product {product:02x}, model {model:02x}, "
+          f"Bluetooth {'on' if bt else 'off'}, firmware hash {app[-32:].hex()[:12]}...)")
+    return rnode_eeprom.nvs_image(app, size, product=product, model=model, bluetooth=bt)
 
 
 def tmp(data):
@@ -411,6 +432,10 @@ def do_install(slots, port, yes):
             p = tmp(s.fsimg)
             files.append(p)
             args += [hex(s.fs_off), p]
+        if s.rnode:
+            p = tmp(rnode_nvs(s.app, s.nvs_size, s.rnode))
+            files.append(p)
+            args += [hex(s.nvs_off), p]
     try:
         esptool(port, "erase-flash")
         esptool(port, *args)
@@ -523,8 +548,16 @@ def cmd_update(a, wipe=False, name=None):
             "Reinstall with a bigger app= size.")
     files = [tmp(app)]
     args = ["write-flash", hex(s.app_off), files[0]]
-    if wipe:
+    is_rn = rnode_eeprom.is_rnode(app) and not getattr(a, "no_rnode", False)
+    if wipe and is_rn:
+        files.append(tmp(b"\xff" * s.fs_size))
+        args += [hex(s.fs_off), files[-1]]
+    elif wipe:
         files.append(tmp(b"\xff" * (s.nvs_size + s.fs_size)))
+        args += [hex(s.nvs_off), files[-1]]
+    if is_rn:
+        # new firmware = new hash: rewrite the slot's RNode EEPROM (RNode keeps little else in NVS)
+        files.append(tmp(rnode_nvs(app, s.nvs_size, (0xC3, 0xC8, True))))
         args += [hex(s.nvs_off), files[-1]]
     if name:
         s.name = name[:19]
