@@ -1,0 +1,160 @@
+--- a/RNode_Firmware.ino	2026-11-14 12:20:35.970460897 +0000
++++ b/RNode_Firmware.ino	2026-12-03 22:05:39.927917833 +0000
+@@ -16,6 +16,8 @@
+ #include <Arduino.h>
+ #include <SPI.h>
+ #include "Utilities.h"
++void update_csma_parameters();  // prototype (PlatformIO build)
++void dtmenu_loop();
+ 
+ FIFOBuffer serialFIFO;
+ uint8_t serialBuffer[CONFIG_UART_BUFFER_SIZE+1];
+@@ -1741,6 +1743,7 @@
+ 
+   #if HAS_INPUT
+     input_read();
++    dtmenu_loop();
+   #endif
+ 
+   if (memory_low) {
+@@ -1804,10 +1807,71 @@
+   #endif
+ }
+ 
++// Single-click action, delayed by DOUBLE_CLICK_MS so a double click can open the menu
++bool click_pending = false;
++uint32_t click_pending_time = 0;
++
++void single_click_action() {
++  #if HAS_BLUETOOTH || HAS_BLE
++  if (bt_state != BT_STATE_CONNECTED) {
++    if (bt_state == BT_STATE_OFF) {
++      bt_start();
++      bt_conf_save(true);
++    } else {
++      bt_stop();
++      bt_conf_save(false);
++    }
++  }
++  #endif
++}
++
++void dtmenu_open() {
++  #if HAS_DISPLAY
++  uint8_t cur = display_blanking_enabled ? (uint8_t)min((uint32_t)255, display_blanking_timeout/1000) : 0;
++  dtmenu_index = 0;
++  for (uint8_t i = 0; i < DTMENU_N; i++) {
++    if (dtmenu_values[i] == cur) { dtmenu_index = i; break; }
++    if (cur && dtmenu_values[i] && dtmenu_values[i] <= cur) dtmenu_index = i;
++  }
++  dtmenu_active = true;
++  dtmenu_last = millis();
++  display_unblank();
++  #endif
++}
++
++void dtmenu_loop() {
++  if (click_pending && millis() - click_pending_time >= DOUBLE_CLICK_MS) {
++    click_pending = false;
++    single_click_action();
++  }
++  #if HAS_DISPLAY
++  if (dtmenu_active && millis() - dtmenu_last >= DTMENU_IDLE_MS) {
++    dtmenu_active = false;
++    db_conf_save(dtmenu_values[dtmenu_index]);
++    dtmenu_saved_until = millis() + 1500;
++    display_unblank();
++  }
++  #endif
++}
++
+ void button_event(uint8_t event, unsigned long duration) {
+   #if MCU_VARIANT == MCU_ESP32 || MCU_VARIANT == MCU_NRF52
+-    if (display_blanked) {
++    if (display_blanked && !dtmenu_active) {
+       display_unblank();
++    } else if (duration <= 700 && (dtmenu_active || HAS_DISPLAY)) {
++      #if HAS_DISPLAY
++      if (dtmenu_active) {                       // menu: next value
++        dtmenu_index = (dtmenu_index + 1) % DTMENU_N;
++        dtmenu_last = millis();
++        display_unblank();
++      } else if (click_pending && millis() - click_pending_time < DOUBLE_CLICK_MS) {
++        click_pending = false;                   // double click: open menu
++        dtmenu_open();
++      } else {
++        click_pending = true;                    // maybe a double click: wait
++        click_pending_time = millis();
++      }
++      #endif
+     } else {
+       if (duration > 10000) {
+         #if HAS_CONSOLE
+--- a/Display.h	2026-11-14 12:20:35.961843525 +0000
++++ b/Display.h	2026-12-03 22:05:39.925870379 +0000
+@@ -141,6 +141,23 @@
+ uint32_t display_blanking_timeout = DISPLAY_BLANKING_TIMEOUT;
+ uint8_t display_unblank_intensity = display_intensity;
+ bool display_blanked = false;
++
++// ---- Screen-off timeout menu (double click PRG) ----
++#define DTMENU_N        6
++#define DTMENU_IDLE_MS  4000
++#define DOUBLE_CLICK_MS 400
++const uint8_t dtmenu_values[DTMENU_N] = {0, 10, 30, 60, 120, 255};
++bool dtmenu_active = false;
++uint8_t dtmenu_index = 0;
++uint32_t dtmenu_last = 0;
++uint32_t dtmenu_saved_until = 0;
++
++void dtmenu_label(uint8_t v, char* out) {
++  if (v == 0)        sprintf(out, "Never");
++  else if (v < 60)   sprintf(out, "%d s", v);
++  else if (v == 255) sprintf(out, "4 min");
++  else               sprintf(out, "%d min", v / 60);
++}
+ bool display_tx = false;
+ bool recondition_display = false;
+ int disp_update_interval = 1000/disp_target_fps;
+@@ -1035,6 +1052,41 @@
+ 
+ void update_display(bool blank = false) {
+   display_updating = true;
++  #if BOARD_MODEL != BOARD_TDECK && BOARD_MODEL != BOARD_TECHO && BOARD_MODEL != BOARD_HELTEC_T114
++  if (dtmenu_active || millis() < dtmenu_saved_until) {
++    last_unblank_event = millis();
++    display_blanked = false;
++    if (display_unblank_intensity != 0x00) {
++      display_intensity = display_unblank_intensity;
++      display_unblank_intensity = 0x00;
++    }
++    if (display_contrast != display_intensity) {
++      display_contrast = display_intensity;
++      set_contrast(&display, display_contrast);
++    }
++    if (millis()-last_disp_update >= disp_update_interval) {
++      char buf[12];
++      dtmenu_label(dtmenu_values[dtmenu_index], buf);
++      display.clearDisplay();
++      display.setTextColor(SSD1306_WHITE);
++      display.setTextSize(1);
++      display.setCursor(2, 2);
++      display.print(dtmenu_active ? "Screen off" : "Saved:");
++      display.setTextSize(2);
++      display.setCursor(2, 20);
++      display.print(buf);
++      display.setTextSize(1);
++      if (dtmenu_active) {
++        display.setCursor(2, 42); display.print("click:next");
++        display.setCursor(2, 53); display.print("wait:save");
++      }
++      display.display();
++      last_disp_update = millis();
++    }
++    display_updating = false;
++    return;
++  }
++  #endif
+   if (blank == true) {
+     last_disp_update = millis()-disp_update_interval-1;
+   } else {
